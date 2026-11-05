@@ -30,6 +30,22 @@ nextflow.enable.dsl = 2
 // ---------------------------------------------------------------------
 
 include {
+    DISS_GUIDE_MISMATCH_RESCUE
+} from './modules/local/diss_guide_mismatch_rescue/main'
+
+include {
+    DISS_MERGE_MISMATCH_RESCUE
+} from './modules/local/diss_merge_mismatch_rescue/main'
+
+include {
+    DISS_RESCUE_SPATIAL_VALIDATION
+} from './modules/local/diss_rescue_spatial_validation/main'
+
+include {
+    DISS_CROSS_GUIDE_SPECIFICITY
+} from './modules/local/diss_cross_guide_specificity/main'
+
+include {
     DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING
 } from './modules/local/diss_background_adjusted_guide_calling/main'
 
@@ -54,11 +70,22 @@ include {
 } from './modules/local/diss_final_export/main'
 
 
+
 // ---------------------------------------------------------------------
 // Parameters
 // ---------------------------------------------------------------------
 
 params.diss_analysis_root = null
+
+params.diss_rescue_parquet = null
+params.diss_specificity_parquet = null
+
+params.diss_recompute_spatial = false
+params.diss_mismatch_parquet = null
+
+params.diss_recompute_specificity = false
+params.diss_recompute_mismatch = false
+params.diss_fastq_root = null
 
 params.diss_pilot_regression = false
 
@@ -71,12 +98,43 @@ params.diss_outdir = './results/diss_nextflow'
 
 workflow {
 
+    if (params.diss_recompute_mismatch &&
+        (!params.diss_recompute_spatial ||
+         !params.diss_recompute_specificity)) {
+
+        error (
+            "--diss_recompute_mismatch requires both " +
+            "--diss_recompute_spatial true and " +
+            "--diss_recompute_specificity true"
+        )
+    }
+
+    if (params.diss_recompute_mismatch &&
+        params.diss_mismatch_parquet) {
+
+        error (
+            "Do not supply --diss_mismatch_parquet when " +
+            "--diss_recompute_mismatch is true"
+        )
+    }
+
+
     // -------------------------------------------------------------
     // Validate parameters
     // -------------------------------------------------------------
 
     if (!params.diss_analysis_root) {
         error "Required parameter: --diss_analysis_root"
+    }
+
+    if (params.diss_recompute_specificity &&
+        !params.diss_recompute_spatial) {
+        error "--diss_recompute_specificity requires --diss_recompute_spatial true"
+    }
+
+    if (params.diss_recompute_specificity &&
+        !params.diss_fastq_root) {
+        error "Required parameter: --diss_fastq_root when recomputing specificity"
     }
 
     def root = params.diss_analysis_root
@@ -136,8 +194,9 @@ workflow {
     // Stage05l rescued reads
     // -------------------------------------------------------------
 
-    def rescued_reads = file(
-        "${rescue_dir}/rescue_reads_spatially_annotated.parquet",
+    def rescued_reads = params.diss_recompute_spatial ? null : file(
+        params.diss_rescue_parquet ?:
+            "${rescue_dir}/rescue_reads_spatially_annotated.parquet",
         checkIfExists: true
     )
 
@@ -146,8 +205,9 @@ workflow {
     // Stage05l cross-guide specificity
     // -------------------------------------------------------------
 
-    def specificity = file(
-        "${specificity_dir}/rescue_all_guide_distances.parquet",
+    def specificity = params.diss_recompute_specificity ? null : file(
+        params.diss_specificity_parquet ?:
+            "${specificity_dir}/rescue_all_guide_distances.parquet",
         checkIfExists: true
     )
 
@@ -241,15 +301,216 @@ workflow {
     // Process 1: Background-adjusted guide calling
     // =============================================================
 
-    DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING(
+    def guide_calling_inputs
 
-        Channel.value([
+    if (params.diss_recompute_spatial) {
+
+        def mismatch_input
+
+        if (params.diss_recompute_mismatch) {
+
+            if (!params.diss_fastq_root) {
+                error "Required parameter: --diss_fastq_root"
+            }
+
+            def per_well_fastqs = Channel.fromPath(
+                "${params.diss_fastq_root}/Well*/*_B02_R1.fastq.gz",
+                checkIfExists: true
+            )
+            .collect()
+            .flatMap { fastq_files ->
+
+                if (fastq_files.size() != 12) {
+                    error (
+                        "Expected 12 B02 FASTQs; found " +
+                        fastq_files.size()
+                    )
+                }
+
+                def well_ids = fastq_files.collect { fq ->
+                    fq.parent.name.replaceFirst(/^Well/, '')
+                }
+
+                if (well_ids.toSet().size() != 12) {
+                    error "Duplicate well identifiers in FASTQ inputs"
+                }
+
+                fastq_files.sort { a, b ->
+                    a.toString() <=> b.toString()
+                }.collect { fq ->
+
+                    def well = fq.parent.name.replaceFirst(/^Well/, '')
+
+                    [
+                        [id: 'DISS', well: well],
+                        fq
+                    ]
+                }
+            }
+
+            def scanner_script = file(
+                "${projectDir}/bin/diss_guide_mismatch_rescue.py",
+                checkIfExists: true
+            )
+
+            DISS_GUIDE_MISMATCH_RESCUE(
+                per_well_fastqs,
+                scanner_script
+            )
+
+            def per_well_dirs =
+                DISS_GUIDE_MISMATCH_RESCUE.out.per_well
+                    .map { meta_out, well_dir -> well_dir }
+                    .collect()
+
+            def merge_script = file(
+                "${projectDir}/bin/diss_merge_mismatch_rescue.py",
+                checkIfExists: true
+            )
+
+            DISS_MERGE_MISMATCH_RESCUE(
+                per_well_dirs,
+                merge_script,
+                params.diss_pilot_regression
+            )
+
+            mismatch_input =
+                DISS_MERGE_MISMATCH_RESCUE.out.merged
+
+        } else {
+
+            def mismatch_source = params.diss_mismatch_parquet ?:
+                "${root}/stage05l_guide_mismatch_rescue/guide_matches_hamming_0_2.parquet"
+
+            mismatch_input = Channel.value(
+                file(mismatch_source, checkIfExists: true)
+            )
+        }
+
+        def exact_matches = file(
+            "${root}/stage05k_additional_target_discovery/exact_matches.tsv",
+            checkIfExists: true
+        )
+
+        def spatial_script = file(
+            "${projectDir}/bin/diss_rescue_spatial_validation.py",
+            checkIfExists: true
+        )
+
+        DISS_RESCUE_SPATIAL_VALIDATION(
+            mismatch_input.map { merged_mismatch ->
+                [
+                    meta,
+                    merged_mismatch,
+                    frozen_stage05k,
+                    exact_matches
+                ]
+            },
+            root.toString(),
+            spatial_script
+        )
+
+        def spatial_output =
+            DISS_RESCUE_SPATIAL_VALIDATION.out.annotated
+
+        if (params.diss_recompute_specificity) {
+
+            def fastqs = file(
+                params.diss_fastq_root,
+                checkIfExists: true
+            )
+
+            def specificity_script = file(
+                "${projectDir}/bin/diss_cross_guide_specificity.py",
+                checkIfExists: true
+            )
+
+            def specificity_inputs = spatial_output
+                .combine(mismatch_input)
+                .map {
+                    meta_out, new_rescue, merged_mismatch ->
+
+                    [
+                        meta_out,
+                        merged_mismatch,
+                        new_rescue,
+                        frozen_stage05k,
+                        fastqs,
+                        specificity_script
+                    ]
+                }
+
+            DISS_CROSS_GUIDE_SPECIFICITY(
+                specificity_inputs
+            )
+
+            // Join by sample identity, not emission order.
+
+            def spatial_keyed = spatial_output.map {
+                meta_out, new_rescue ->
+
+                [
+                    meta_out.id,
+                    meta_out,
+                    new_rescue
+                ]
+            }
+
+            def specificity_keyed =
+                DISS_CROSS_GUIDE_SPECIFICITY.out.distances.map {
+                    meta_out, new_specificity ->
+
+                    [
+                        meta_out.id,
+                        new_specificity
+                    ]
+                }
+
+            guide_calling_inputs = spatial_keyed
+                .join(specificity_keyed)
+                .map {
+                    sample_id,
+                    meta_out,
+                    new_rescue,
+                    new_specificity ->
+
+                    [
+                        meta_out,
+                        exact_reads,
+                        frozen_stage05k,
+                        new_rescue,
+                        new_specificity
+                    ]
+                }
+
+        } else {
+
+            guide_calling_inputs = spatial_output.map {
+                meta_out, new_rescue ->
+
+                [
+                    meta_out,
+                    exact_reads,
+                    frozen_stage05k,
+                    new_rescue,
+                    specificity
+                ]
+            }
+        }
+
+    } else {
+
+        guide_calling_inputs = Channel.value([
             meta,
             exact_reads,
             frozen_stage05k,
             rescued_reads,
             specificity
         ])
+    }
+
+    DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING(
+        guide_calling_inputs
     )
 
 
