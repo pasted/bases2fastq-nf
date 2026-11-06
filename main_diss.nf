@@ -86,6 +86,7 @@ params.diss_mismatch_parquet = null
 params.diss_recompute_specificity = false
 params.diss_recompute_mismatch = false
 params.diss_fastq_root = null
+params.diss_run_manifest = null
 params.diss_guide_manifest = null
 
 params.diss_pilot_regression = false
@@ -327,38 +328,116 @@ workflow {
                 error "Required parameter: --diss_fastq_root"
             }
 
-            def per_well_fastqs = Channel.fromPath(
-                "${params.diss_fastq_root}/Well*/*_B02_R1.fastq.gz",
-                checkIfExists: true
-            )
-            .collect()
-            .flatMap { fastq_files ->
+            def per_well_fastqs
 
-                if (fastq_files.size() != 12) {
-                    error (
-                        "Expected 12 B02 FASTQs; found " +
-                        fastq_files.size()
-                    )
+            if (params.diss_run_manifest) {
+
+                def run_manifest = file(
+                    params.diss_run_manifest,
+                    checkIfExists: true
+                )
+
+                per_well_fastqs = Channel.fromPath(
+                    run_manifest,
+                    checkIfExists: true
+                )
+                .splitCsv(header: true, sep: '\t')
+                .collect()
+                .flatMap { rows ->
+
+                    if (rows.isEmpty()) {
+                        error "DISS run manifest contains no FASTQs"
+                    }
+
+                    def wells = rows.collect { row ->
+                        row.well?.toString()?.trim()
+                    }
+
+                    if (wells.any {
+                        !it || !(it ==~ /[A-Za-z]+[0-9]+/)
+                    }) {
+                        error "Invalid or missing well in DISS run manifest"
+                    }
+
+                    if (wells.toSet().size() != rows.size()) {
+                        error "Duplicate wells in DISS run manifest"
+                    }
+
+                    def paths = rows.collect { row ->
+                        row.fastq?.toString()?.trim()
+                    }
+
+                    if (paths.any {
+                        !it || !it.startsWith('/')
+                    }) {
+                        error (
+                            "Stage18b.1 requires absolute FASTQ paths " +
+                            "in the DISS run manifest"
+                        )
+                    }
+
+                    if (paths.toSet().size() != rows.size()) {
+                        error "Duplicate FASTQ paths in DISS run manifest"
+                    }
+
+                    if (params.diss_pilot_regression &&
+                        rows.size() != 12) {
+                        error (
+                            "B02 pilot regression requires 12 wells; " +
+                            "found " + rows.size()
+                        )
+                    }
+
+                    rows.sort { a, b ->
+                        a.well.toString() <=> b.well.toString()
+                    }.collect { row ->
+
+                        def well = row.well.toString().trim()
+
+                        [
+                            [id: 'DISS', well: well],
+                            file(
+                                row.fastq.toString().trim(),
+                                checkIfExists: true
+                            )
+                        ]
+                    }
                 }
 
-                def well_ids = fastq_files.collect { fq ->
-                    fq.parent.name.replaceFirst(/^Well/, '')
-                }
+            } else {
+                per_well_fastqs = Channel.fromPath(
+                    "${params.diss_fastq_root}/Well*/*_B02_R1.fastq.gz",
+                    checkIfExists: true
+                )
+                .collect()
+                .flatMap { fastq_files ->
 
-                if (well_ids.toSet().size() != 12) {
-                    error "Duplicate well identifiers in FASTQ inputs"
-                }
+                    if (fastq_files.size() != 12) {
+                        error (
+                            "Expected 12 B02 FASTQs; found " +
+                            fastq_files.size()
+                        )
+                    }
 
-                fastq_files.sort { a, b ->
-                    a.toString() <=> b.toString()
-                }.collect { fq ->
+                    def well_ids = fastq_files.collect { fq ->
+                        fq.parent.name.replaceFirst(/^Well/, '')
+                    }
 
-                    def well = fq.parent.name.replaceFirst(/^Well/, '')
+                    if (well_ids.toSet().size() != 12) {
+                        error "Duplicate well identifiers in FASTQ inputs"
+                    }
 
-                    [
-                        [id: 'DISS', well: well],
-                        fq
-                    ]
+                    fastq_files.sort { a, b ->
+                        a.toString() <=> b.toString()
+                    }.collect { fq ->
+
+                        def well = fq.parent.name.replaceFirst(/^Well/, '')
+
+                        [
+                            [id: 'DISS', well: well],
+                            fq
+                        ]
+                    }
                 }
             }
 
