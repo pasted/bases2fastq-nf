@@ -10,7 +10,8 @@ process DISS_CROSS_GUIDE_SPECIFICITY {
           path(mismatch),
           path(spatial),
           path(frozen),
-          path(fastqs),
+          val(fastq_wells),
+          path(fastqs, stageAs: 'fastqs/read????.fastq.gz'),
           path(spec_script),
           path(manifest_loader),
           path(guide_manifest)
@@ -27,7 +28,21 @@ process DISS_CROSS_GUIDE_SPECIFICITY {
         emit: pair_detail
 
     script:
+    def staged_fastqs = fastqs instanceof List ? fastqs : [fastqs]
+
+    if (fastq_wells.size() != staged_fastqs.size()) {
+        error "FASTQ well/path count mismatch"
+    }
+
+    def fastq_map_commands = (0..<fastq_wells.size()).collect { i ->
+        "printf '%s\\t%s\\n' '${fastq_wells[i]}' '${staged_fastqs[i]}' >> fastq_inputs/fastq_map.tsv"
+    }.join('\n')
+
     """
+    mkdir -p fastq_inputs
+    printf '%s\\t%s\\n' well fastq > fastq_inputs/fastq_map.tsv
+    ${fastq_map_commands}
+
     mkdir -p \\
         stage05l_guide_mismatch_rescue \\
         stage05l_rescue_validation \\
@@ -44,7 +59,7 @@ process DISS_CROSS_GUIDE_SPECIFICITY {
 
     python -u ${spec_script} \\
         --analysis-root . \\
-        --fastq-root "${fastqs}" \\
+        --fastq-map fastq_inputs/fastq_map.tsv \\
         --outdir . \\
         --guide-manifest "${guide_manifest}" \\
         --progress-every 1000000

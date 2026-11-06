@@ -12,6 +12,7 @@ assigned cellular reads contribute to pair-completion comparisons.
 """
 
 import argparse
+import csv
 import gzip
 from collections import Counter
 from pathlib import Path
@@ -136,6 +137,12 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--analysis-root", type=Path, default=Path("../results/Teton_Atlas_LO_pilot_B02/analysis"))
     p.add_argument("--fastq-root", type=Path, default=Path("../results/Teton_Atlas_LO_pilot_B02/bases2fastq/Samples"))
+    p.add_argument(
+        "--fastq-map",
+        type=Path,
+        default=None,
+        help="TSV mapping well identifiers to FASTQ paths.",
+    )
     p.add_argument("--outdir", type=Path, default=None)
     p.add_argument("--progress-every", type=int, default=1000000)
     p.add_argument(
@@ -172,15 +179,88 @@ def load_candidates(root):
     return df
 
 
-def process_fastqs(candidates, fastq_root, outdir, progress_every):
-    paths = sorted(fastq_root.glob("Well*/*_B02_R1.fastq.gz"))
-    if len(paths) != 12:
-        raise ValueError(f"Expected 12 B02 FASTQs, found {len(paths)} under {fastq_root}")
-    # Match original Stage05l convention: derive well from parent Well... folder.
-    # Prefer a well map validated against the observed candidate well IDs.
+def load_fastq_inputs(fastq_root, fastq_map=None):
+    """Return ordered (well, FASTQ path) pairs."""
+
+    if fastq_map is None:
+        # Historical B02 compatibility mode.
+        paths = sorted(
+            fastq_root.glob("Well*/*_B02_R1.fastq.gz")
+        )
+
+        entries = [
+            (path.parent.name.removeprefix("Well"), path)
+            for path in paths
+        ]
+
+    else:
+        with Path(fastq_map).open(newline="") as handle:
+            reader = csv.DictReader(
+                handle,
+                delimiter="\t",
+            )
+
+            if reader.fieldnames != ["well", "fastq"]:
+                raise ValueError(
+                    "FASTQ map requires columns: well, fastq"
+                )
+
+            rows = list(reader)
+
+        entries = []
+
+        for row in rows:
+            well = (row["well"] or "").strip()
+            filename = (row["fastq"] or "").strip()
+
+            if not well or not filename:
+                raise ValueError(
+                    "Empty well or FASTQ path in FASTQ map"
+                )
+
+            entries.append((well, Path(filename)))
+
+    if not entries:
+        raise ValueError("No FASTQ inputs were found")
+
+    wells = [well for well, _ in entries]
+
+    if len(set(wells)) != len(wells):
+        raise ValueError("Duplicate wells in FASTQ inputs")
+
+    for well, path in entries:
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"{well}: FASTQ not found: {path}"
+            )
+
+    return sorted(entries, key=lambda item: item[0])
+
+
+def process_fastqs(
+    candidates,
+    fastq_root,
+    outdir,
+    progress_every,
+    fastq_map=None,
+):
+    """Compute specificity using explicit well-to-FASTQ inputs."""
+
+    paths = load_fastq_inputs(fastq_root, fastq_map)
+
     wanted = {(str(row.well_id), str(row.read_id)): (str(row.guide), int(row.mismatch_count))
               for row in candidates[["well_id", "read_id", "guide", "mismatch_count"]].itertuples(index=False)}
     candidate_wells = set(candidates["well_id"])
+
+    available_wells = {well for well, _ in paths}
+
+    missing_wells = candidate_wells - available_wells
+
+    if missing_wells:
+        raise ValueError(
+            f"Missing FASTQs for candidate wells: "
+            f"{sorted(missing_wells)}"
+        )
     writer = None
     found = set()
     n_fastq = 0
@@ -198,11 +278,8 @@ def process_fastqs(candidates, fastq_root, outdir, progress_every):
         writer.write_table(table)
         buffer = []
 
-    for path in paths:
-        # Stage05l scanner uses WellA1, WellA2, ... naming.
-        well = path.parent.name.removeprefix("Well")
-        if well not in candidate_wells:
-            raise ValueError(f"FASTQ folder {path.parent.name} maps to unexpected well {well}")
+    for well, path in paths:
+        # Wells without candidate reads are valid inputs.
         print(f"Scanning {well}: {path}", flush=True)
         well_found = 0
         for read_id, seq in iter_fastq(path):
@@ -343,7 +420,13 @@ def main():
     self_test()
     write_tsv(guide_matrix(), outdir / "guide_pairwise_distance_matrix.tsv")
     candidates = load_candidates(root)
-    distances = process_fastqs(candidates, args.fastq_root, outdir, args.progress_every)
+    distances = process_fastqs(
+        candidates,
+        args.fastq_root,
+        outdir,
+        args.progress_every,
+        args.fastq_map,
+    )
     for keys, name in [
         (["mismatch_count", "unique_within_2", "cross_construct_ambiguity"], "rescue_ambiguity_by_mismatch.tsv"),
         (["guide", "mismatch_count", "unique_within_2", "cross_construct_ambiguity"], "rescue_ambiguity_by_guide.tsv"),

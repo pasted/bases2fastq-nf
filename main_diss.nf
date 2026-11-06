@@ -148,8 +148,12 @@ workflow {
     }
 
     if (params.diss_recompute_specificity &&
-        !params.diss_fastq_root) {
-        error "Required parameter: --diss_fastq_root when recomputing specificity"
+        !params.diss_fastq_root &&
+        !params.diss_run_manifest) {
+        error (
+            "Recomputing specificity requires either " +
+            "--diss_run_manifest or --diss_fastq_root"
+        )
     }
 
     def root = params.diss_analysis_root
@@ -321,14 +325,14 @@ workflow {
     if (params.diss_recompute_spatial) {
 
         def mismatch_input
+        def per_well_fastqs = null
 
-        if (params.diss_recompute_mismatch) {
+        if (params.diss_recompute_mismatch ||
+            params.diss_recompute_specificity) {
 
-            if (!params.diss_fastq_root) {
+            if (!params.diss_run_manifest && !params.diss_fastq_root) {
                 error "Required parameter: --diss_fastq_root"
             }
-
-            def per_well_fastqs
 
             if (params.diss_run_manifest) {
 
@@ -440,6 +444,9 @@ workflow {
                     }
                 }
             }
+        }
+
+        if (params.diss_recompute_mismatch) {
 
             def scanner_script = file(
                 "${projectDir}/bin/diss_guide_mismatch_rescue.py",
@@ -466,7 +473,8 @@ workflow {
             DISS_MERGE_MISMATCH_RESCUE(
                 per_well_dirs,
                 merge_script,
-                params.diss_pilot_regression
+                params.diss_pilot_regression,
+                per_well_fastqs.count()
             )
 
             mismatch_input =
@@ -510,10 +518,28 @@ workflow {
 
         if (params.diss_recompute_specificity) {
 
-            def fastqs = file(
-                params.diss_fastq_root,
-                checkIfExists: true
-            )
+            def specificity_fastq_batch = per_well_fastqs
+                .collect(flat: false)
+                .map { entries ->
+
+                    if (entries.isEmpty()) {
+                        error "No specificity FASTQ inputs"
+                    }
+
+                    def ordered = entries.sort { a, b ->
+                        a.get(0).get('well').toString() <=>
+                            b.get(0).get('well').toString()
+                    }
+
+                    [
+                        wells: ordered.collect {
+                            it.get(0).get('well').toString()
+                        },
+                        files: ordered.collect {
+                            it[1]
+                        }
+                    ]
+                }
 
             def specificity_script = file(
                 "${projectDir}/bin/diss_cross_guide_specificity.py",
@@ -522,15 +548,17 @@ workflow {
 
             def specificity_inputs = spatial_output
                 .combine(mismatch_input)
+                .combine(specificity_fastq_batch)
                 .map {
-                    meta_out, new_rescue, merged_mismatch ->
+                    meta_out, new_rescue, merged_mismatch, fastq_batch ->
 
                     [
                         meta_out,
                         merged_mismatch,
                         new_rescue,
                         frozen_stage05k,
-                        fastqs,
+                        fastq_batch.wells,
+                        fastq_batch.files,
                         specificity_script,
                         guide_manifest_loader,
                         guide_manifest_file

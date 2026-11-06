@@ -9,6 +9,7 @@ process DISS_MERGE_MISMATCH_RESCUE {
     path(well_dirs)
     path(merge_script)
     val(pilot_regression)
+    val(expected_wells)
 
     output:
     path "guide_matches_hamming_0_2.parquet",
@@ -27,7 +28,7 @@ process DISS_MERGE_MISMATCH_RESCUE {
     python -u ${merge_script} \\
         --input-dir . \\
         --outdir . \\
-        --expected-wells 12 \\
+        --expected-wells ${expected_wells} \\
         ${regression_arg}
     """
 }
