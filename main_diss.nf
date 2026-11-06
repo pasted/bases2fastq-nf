@@ -86,6 +86,7 @@ params.diss_mismatch_parquet = null
 params.diss_recompute_specificity = false
 params.diss_recompute_mismatch = false
 params.diss_fastq_root = null
+params.diss_guide_manifest = null
 
 params.diss_pilot_regression = false
 
@@ -97,6 +98,19 @@ params.diss_outdir = './results/diss_nextflow'
 // ---------------------------------------------------------------------
 
 workflow {
+
+    // Shared DISS guide design.
+    def guide_manifest_file = file(
+        params.diss_guide_manifest ?: "${projectDir}/conf/diss_guides.tsv",
+        checkIfExists: true
+    )
+
+    // Staged alongside the Python scripts for imports.
+    def guide_manifest_loader = file(
+        "${projectDir}/bin/diss_guide_manifest.py",
+        checkIfExists: true
+    )
+
 
     if (params.diss_recompute_mismatch &&
         (!params.diss_recompute_spatial ||
@@ -355,7 +369,9 @@ workflow {
 
             DISS_GUIDE_MISMATCH_RESCUE(
                 per_well_fastqs,
-                scanner_script
+                scanner_script,
+                guide_manifest_loader,
+                guide_manifest_file
             )
 
             def per_well_dirs =
@@ -436,7 +452,9 @@ workflow {
                         new_rescue,
                         frozen_stage05k,
                         fastqs,
-                        specificity_script
+                        specificity_script,
+                        guide_manifest_loader,
+                        guide_manifest_file
                     ]
                 }
 

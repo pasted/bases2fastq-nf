@@ -21,22 +21,9 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-GUIDES = {
-    "PTK2B_A_5": "CAGAAACCTGGAGGCCCGG",
-    "PTK2B_B_5": "AGTTCTTCAACACTCTCGC",
-    "PTK2B_C_5": "ACTTACCCGGATCTCCGTC",
-    "PTK2B_D_5": "CACTCAGCCAACCGGATGT",
-    "PLCG2_A_5": "GTGCGTCTCGCGGTAGTGC",
-    "PLCG2_B_5": "AGACCGCTGACAAGATCGA",
-    "PLCG2_C_5": "TGGACGGTTCTCCGCTCGG",
-    "PTK2B_A_3": "TCTCAGAGAGCTGCAGCAT",
-    "PTK2B_B_3": "AGCGAGGCGTACTGCTGGA",
-    "PTK2B_C_3": "GAGGACGTGCGTATCCTCA",
-    "PTK2B_D_3": "TCTGCACGTGGAAGCCGAG",
-    "PLCG2_A_3": "GAGTTCGAGCTGCGGCTCA",
-    "PLCG2_B_3": "GTCTCCATGATCACCTGGA",
-    "PLCG2_C_3": "CTCCAGGGCTCTCTTGATC",
-}
+from diss_guide_manifest import load_guide_manifest
+
+GUIDES = {}
 LENGTH = 19
 NAMES = list(GUIDES)
 CODE = {"A": 0, "C": 1, "G": 2, "T": 3}
@@ -55,7 +42,30 @@ def encode(seq):
     return val
 
 
-TARGETS = [(encode(s), encode(rc(s))) for s in GUIDES.values()]
+TARGETS = []
+
+
+def configure_guides(manifest_path):
+    """Load guide sequences and rebuild encoded matching targets."""
+
+    global GUIDES, NAMES, TARGETS
+
+    GUIDES = load_guide_manifest(manifest_path)
+    NAMES = list(GUIDES)
+
+    TARGETS = [
+        (encode(sequence), encode(rc(sequence)))
+        for sequence in GUIDES.values()
+    ]
+
+    assert len(NAMES) == len(TARGETS)
+
+    print(
+        f"Loaded {len(NAMES)} guide targets "
+        f"from {manifest_path}",
+        flush=True,
+    )
+
 
 
 def window_codes(seq):
@@ -128,6 +138,13 @@ def parse_args():
     p.add_argument("--fastq-root", type=Path, default=Path("../results/Teton_Atlas_LO_pilot_B02/bases2fastq/Samples"))
     p.add_argument("--outdir", type=Path, default=None)
     p.add_argument("--progress-every", type=int, default=1000000)
+    p.add_argument(
+        "--guide-manifest",
+        type=Path,
+        required=True,
+        help="TSV containing the DISS guide design.",
+    )
+
     return p.parse_args()
 
 
@@ -318,6 +335,8 @@ def pair_completion(root, outdir, distances):
 
 def main():
     args = parse_args()
+
+    configure_guides(args.guide_manifest)
     root = args.analysis_root.resolve()
     outdir = (args.outdir or root / "stage05l_cross_guide_specificity").resolve()
     outdir.mkdir(parents=True, exist_ok=True)

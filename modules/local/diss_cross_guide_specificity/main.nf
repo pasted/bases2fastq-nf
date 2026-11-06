@@ -11,7 +11,9 @@ process DISS_CROSS_GUIDE_SPECIFICITY {
           path(spatial),
           path(frozen),
           path(fastqs),
-          path(spec_script)
+          path(spec_script),
+          path(manifest_loader),
+          path(guide_manifest)
 
     output:
     tuple val(meta),
@@ -44,6 +46,7 @@ process DISS_CROSS_GUIDE_SPECIFICITY {
         --analysis-root . \\
         --fastq-root "${fastqs}" \\
         --outdir . \\
+        --guide-manifest "${guide_manifest}" \\
         --progress-every 1000000
     """
 }

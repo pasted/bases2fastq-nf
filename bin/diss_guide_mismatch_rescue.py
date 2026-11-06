@@ -7,23 +7,10 @@ from pathlib import Path
 
 import pandas as pd
 
+from diss_guide_manifest import load_guide_manifest
 
-GUIDES = {
-    "PTK2B_A_5": "CAGAAACCTGGAGGCCCGG",
-    "PTK2B_B_5": "AGTTCTTCAACACTCTCGC",
-    "PTK2B_C_5": "ACTTACCCGGATCTCCGTC",
-    "PTK2B_D_5": "CACTCAGCCAACCGGATGT",
-    "PLCG2_A_5": "GTGCGTCTCGCGGTAGTGC",
-    "PLCG2_B_5": "AGACCGCTGACAAGATCGA",
-    "PLCG2_C_5": "TGGACGGTTCTCCGCTCGG",
-    "PTK2B_A_3": "TCTCAGAGAGCTGCAGCAT",
-    "PTK2B_B_3": "AGCGAGGCGTACTGCTGGA",
-    "PTK2B_C_3": "GAGGACGTGCGTATCCTCA",
-    "PTK2B_D_3": "TCTGCACGTGGAAGCCGAG",
-    "PLCG2_A_3": "GAGTTCGAGCTGCGGCTCA",
-    "PLCG2_B_3": "GTCTCCATGATCACCTGGA",
-    "PLCG2_C_3": "CTCCAGGGCTCTCTTGATC",
-}
+
+GUIDES = {}
 
 GUIDE_LENGTH = 19
 
@@ -48,6 +35,37 @@ PILOT_EXPECTED = {
     "unique_d2": 99_737,
     "ambiguous_d2": 41,
 }
+
+
+def configure_guides(manifest_path):
+    """Load the guide design and rebuild dependent lookups."""
+
+    global GUIDES, CONSTRUCT, GUIDE_END
+
+    GUIDES = load_guide_manifest(manifest_path)
+
+    CONSTRUCT = {
+        guide: guide.rsplit("_", 1)[0]
+        for guide in GUIDES
+    }
+
+    GUIDE_END = {
+        guide: guide.rsplit("_", 1)[1]
+        for guide in GUIDES
+    }
+
+    if not all(
+        len(sequence) == GUIDE_LENGTH
+        for sequence in GUIDES.values()
+    ):
+        raise ValueError(
+            "Unexpected guide sequence length"
+        )
+
+    print(
+        f"Loaded {len(GUIDES)} guide targets "
+        f"from {manifest_path}"
+    )
 
 
 def parse_args():
@@ -109,6 +127,13 @@ def parse_args():
             "Process only the specified well, e.g. A1. "
             "By default, process all 12 B02 wells."
         ),
+    )
+
+    parser.add_argument(
+        "--guide-manifest",
+        type=Path,
+        required=True,
+        help="TSV containing the DISS guide design.",
     )
 
     return parser.parse_args()
@@ -885,6 +910,8 @@ def report(
 def main():
 
     args = parse_args()
+
+    configure_guides(args.guide_manifest)
 
     if args.max_mismatches != 2:
         raise ValueError(
