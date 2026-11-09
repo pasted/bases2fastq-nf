@@ -42,6 +42,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from diss_guide_manifest import load_construct_manifest
+
 
 # ---------------------------------------------------------------------
 # Constants
@@ -58,15 +60,7 @@ POLICIES = [
     "P3_SPECIFIC",
 ]
 
-GUIDES = [
-    "PTK2B_A",
-    "PTK2B_B",
-    "PTK2B_C",
-    "PTK2B_D",
-    "PLCG2_A",
-    "PLCG2_B",
-    "PLCG2_C",
-]
+GUIDES = []
 
 EXPECTED = {
     "frozen": 7503,
@@ -86,6 +80,17 @@ EXPECTED_FROZEN_MATRIX = 103250
 # ---------------------------------------------------------------------
 # Command-line arguments
 # ---------------------------------------------------------------------
+
+def configure_guides(manifest_path):
+    """Load the ordered construct universe."""
+
+    global GUIDES
+
+    GUIDES = list(load_construct_manifest(manifest_path))
+
+    if not GUIDES:
+        raise ValueError("Guide manifest has no constructs")
+
 
 def parse_args():
 
@@ -143,6 +148,13 @@ def parse_args():
         type=Path,
         required=True,
         help="Output directory for final guide assignment tables",
+    )
+
+    parser.add_argument(
+        "--guide-manifest",
+        type=Path,
+        required=True,
+        help="Validated DISS guide-design TSV",
     )
 
     parser.add_argument(
@@ -247,6 +259,7 @@ def check_pilot_count(name, observed, expected, enabled):
 def main():
 
     args = parse_args()
+    configure_guides(args.guide_manifest)
 
     outdir = args.outdir.resolve()
 

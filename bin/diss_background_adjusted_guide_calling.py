@@ -10,14 +10,17 @@ import pandas as pd
 import pyarrow.parquet as pq
 from scipy.stats import binom
 
+from diss_guide_manifest import load_construct_manifest
+
 EXACT = None
 FROZEN = None
 RESCUE = None
 SPEC = None
 OUT = None
-GUIDES = ['PTK2B_A', 'PTK2B_B', 'PTK2B_C', 'PTK2B_D', 'PLCG2_A', 'PLCG2_B', 'PLCG2_C']
+GUIDES = []
 WELLS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2', 'E1', 'E2', 'F1', 'F2']
-SIGNATURES = {f'{g}_{end}': g for g in GUIDES for end in ('5', '3')}
+SIGNATURES = {}
+PILOT_REGRESSION = False
 POLICIES = [('P0_EXACT', 0, False), ('P1_EXACT_D1', 1, False),
             ('P2_EXACT_D1_D2', 2, False), ('P3_SPECIFIC', 2, True)]
 
@@ -25,6 +28,33 @@ POLICIES = [('P0_EXACT', 0, False), ('P1_EXACT_D1', 1, False),
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def pilot_require(condition, message):
+    if PILOT_REGRESSION:
+        require(condition, message)
+
+
+def configure_guides(manifest_path):
+    """Configure constructs using validated manifest metadata."""
+
+    global GUIDES, SIGNATURES
+
+    GUIDES = list(load_construct_manifest(manifest_path))
+
+    require(GUIDES, "Guide manifest has no constructs")
+
+    SIGNATURES = {
+        f"{construct}_{arm}": construct
+        for construct in GUIDES
+        for arm in ("5", "3")
+    }
+
+    print(
+        f"Loaded {len(GUIDES)} constructs "
+        f"from {manifest_path}",
+        flush=True,
+    )
 
 
 def bh_adjust(values):
@@ -46,10 +76,10 @@ def load_exact():
     raw['guide'] = raw['target_name'].map(SIGNATURES)
     raw['guide_end'] = raw['target_name'].str[-1]
     raw['cell_id'] = raw['label_Cell_global'].fillna(0).astype('int64')
-    require(len(raw) == 364323, f'P0 exact read count {len(raw)} != 364323')
-    require(int((raw.cell_id > 0).sum()) == 194717, 'P0 cellular count mismatch')
-    require(int((raw.cell_id <= 0).sum()) == 169606, 'P0 extracellular count mismatch')
-    require(raw.loc[raw.cell_id > 0, 'cell_id'].nunique() == 14750, 'P0 cell count mismatch')
+    pilot_require(len(raw) == 364323, f'P0 exact read count {len(raw)} != 364323')
+    pilot_require(int((raw.cell_id > 0).sum()) == 194717, 'P0 cellular count mismatch')
+    pilot_require(int((raw.cell_id <= 0).sum()) == 169606, 'P0 extracellular count mismatch')
+    pilot_require(raw.loc[raw.cell_id > 0, 'cell_id'].nunique() == 14750, 'P0 cell count mismatch')
     require(not raw[['well_id', 'read_id']].duplicated().any(),
             'Exact reads contain repeated well/read IDs; inspect before proceeding')
     return raw[['well_id', 'read_id', 'guide', 'guide_end', 'cell_id', 'is_nuclear']].assign(mismatch_count=0)
@@ -60,7 +90,7 @@ def load_rescue(exact):
             'cell_id', 'is_nuclear', 'primary_rescue', 'rescue_status', 'spatial_match_count']
     rescue = pq.read_table(RESCUE, columns=cols).to_pandas(ignore_metadata=True)
     rescue = rescue.loc[rescue.mismatch_count.isin([1, 2]) & rescue.primary_rescue.fillna(False)].copy()
-    require(len(rescue) == 232386, f'Eligible rescue count {len(rescue)} != 232386')
+    pilot_require(len(rescue) == 232386, f'Eligible rescue count {len(rescue)} != 232386')
     require((rescue.rescue_status == 'ELIGIBLE_UNALIGNED').all(), 'Unexpected rescue status')
     require((rescue.spatial_match_count == 1).all(), 'Unexpected spatial multiplicity')
     require(not rescue[['well_id', 'read_id']].duplicated().any(), 'Duplicate rescued read IDs')
@@ -128,7 +158,7 @@ def make_matrix(reads):
         indices = matrix.loc[indices].index[matrix.loc[indices, 'binomial_p'].notna()]
         matrix.loc[indices, 'binomial_q'] = bh_adjust(matrix.loc[indices, 'binomial_p'].to_numpy())
     matrix['guide_called'] = matrix.binomial_q.notna() & (matrix.binomial_q < 0.05)
-    require((matrix.groupby(['well_id', 'cell_id']).size() == 7).all(), 'Incomplete seven-construct matrix')
+    require((matrix.groupby(['well_id', 'cell_id']).size() == len(GUIDES)).all(), f'Incomplete {len(GUIDES)}-construct matrix')
     require(int(matrix.guide_reads.sum()) == len(cellular), 'Cellular read accounting mismatch')
     require(int(bg.drop_duplicates('well_id').background_total_reads.sum()) == len(extracellular),
             'Extracellular read accounting mismatch')
@@ -142,8 +172,8 @@ def main():
     exact = load_exact()
     rescue = load_rescue(exact)
     frozen = pd.read_csv(FROZEN, sep='\t')
-    require(len(frozen) == 103250, 'Unexpected frozen evidence size')
-    require(int(frozen.guide_called.sum()) == 7503, 'Unexpected frozen call count')
+    pilot_require(len(frozen) == 103250, 'Unexpected frozen evidence size')
+    pilot_require(int(frozen.guide_called.sum()) == 7503, 'Unexpected frozen call count')
     frozen_keys = frozen[['well_id', 'cell_id', 'guide', 'guide_reads', 'binomial_p',
                           'binomial_q', 'guide_called']]
     summary = []
@@ -221,6 +251,8 @@ if __name__ == '__main__':
     parser.add_argument('--rescue', type=Path, required=True)
     parser.add_argument('--specificity', type=Path, required=True)
     parser.add_argument('--outdir', type=Path, required=True)
+    parser.add_argument('--guide-manifest', type=Path, required=True)
+    parser.add_argument('--pilot-regression', action='store_true')
 
     args = parser.parse_args()
 
@@ -229,5 +261,8 @@ if __name__ == '__main__':
     RESCUE = args.rescue.resolve()
     SPEC = args.specificity.resolve()
     OUT = args.outdir.resolve()
+    PILOT_REGRESSION = args.pilot_regression
+
+    configure_guides(args.guide_manifest.resolve())
 
     main()

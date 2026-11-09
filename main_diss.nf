@@ -672,8 +672,17 @@ workflow {
         ])
     }
 
+    def background_calling_script = file(
+        "${projectDir}/bin/diss_background_adjusted_guide_calling.py",
+        checkIfExists: true
+    )
+
     DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING(
-        guide_calling_inputs
+        guide_calling_inputs,
+        background_calling_script,
+        guide_manifest_loader,
+        guide_manifest_file,
+        params.diss_pilot_regression
     )
 
 
@@ -704,6 +713,8 @@ workflow {
     DISS_FINAL_GUIDE_ASSIGNMENTS(
         final_guide_inputs,
         guide_export_script,
+        guide_manifest_file,
+        guide_manifest_loader,
         params.diss_pilot_regression
     )
 

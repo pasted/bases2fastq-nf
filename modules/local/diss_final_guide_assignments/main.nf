@@ -12,6 +12,8 @@ process DISS_FINAL_GUIDE_ASSIGNMENTS {
         path(fixed_cell_universe)
 
     path guide_export_script
+    path guide_manifest
+    path manifest_loader
 
     val pilot_regression
 
@@ -43,6 +45,7 @@ process DISS_FINAL_GUIDE_ASSIGNMENTS {
         --qc-evidence ${qc_evidence} \\
         --identity ${identity} \\
         --fixed-cell-universe ${fixed_cell_universe} \\
+        --guide-manifest "${guide_manifest}" \\
         --outdir guide_assignments \\
         ${pilot_arg}
     """

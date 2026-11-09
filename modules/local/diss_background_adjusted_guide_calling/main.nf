@@ -12,6 +12,11 @@ process DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING {
           path(rescue),
           path(specificity)
 
+    path(guide_calling_script)
+    path(manifest_loader)
+    path(guide_manifest)
+    val(pilot_regression)
+
     output:
     tuple val(meta),
           path("P0_EXACT_cell_construct_evidence.parquet"),
@@ -40,12 +45,15 @@ process DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING {
         emit: calling_summary
 
     script:
+    def pilot_arg = pilot_regression ? '--pilot-regression' : ''
+
     """
-    python ${projectDir}/bin/diss_background_adjusted_guide_calling.py \\
+    python -u ${guide_calling_script} \\
         --exact ${exact} \\
         --frozen ${frozen} \\
         --rescue ${rescue} \\
         --specificity ${specificity} \\
-        --outdir .
+        --guide-manifest "${guide_manifest}" \\
+        --outdir . ${pilot_arg}
     """
 }
