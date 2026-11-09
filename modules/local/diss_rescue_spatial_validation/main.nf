@@ -17,6 +17,8 @@ process DISS_RESCUE_SPATIAL_VALIDATION {
     val(primer_tube)
     val(pilot_regression)
     path(validation_script)
+    path(manifest_loader)
+    path(guide_manifest)
 
     output:
     tuple val(meta),
@@ -39,6 +41,7 @@ process DISS_RESCUE_SPATIAL_VALIDATION {
         --spatial-points-root "${spatial_points}" \\
         --primer-tube "${primer_tube}" \\
         --expected-wells "${expected_wells_csv}" \\
+        --guide-manifest "${guide_manifest}" \\
         --batch-size 100000 ${pilot_arg}
     """
 }

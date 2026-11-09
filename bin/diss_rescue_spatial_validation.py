@@ -14,13 +14,23 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from diss_guide_manifest import load_guide_manifest
+
 RUN_NAME = "OT_NIM_Teton_Atlas_LO_pilot_1_sgRNAs_cutsites_SNVs_v2"
-GUIDES = {
-    f"{gene}_{variant}_{end}": (f"{gene}_{variant}", end)
-    for gene, variants in (("PTK2B", "ABCD"), ("PLCG2", "ABC"))
-    for variant in variants
-    for end in ("5", "3")
-}
+def load_spatial_guide_lookup(manifest_path):
+    """Return target_id -> (construct_id, arm) mappings."""
+
+    targets = load_guide_manifest(manifest_path)
+
+    return {
+        target_id: (
+            target_id.rsplit("_", 1)[0],
+            target_id.rsplit("_", 1)[1],
+        )
+        for target_id in targets
+    }
+
+
 SPATIAL_COLUMNS = [
     "read_id", "well_id", "target_name", "target_index", "label_Cell_global",
     "label_Nuclear", "is_nuclear", "tile_id", "Xum", "Yum", "Zum",
@@ -55,7 +65,7 @@ def save_tsv(df, path):
     log(f"Wrote {path.name}: {len(df):,} rows")
 
 
-def load_matches(path):
+def load_matches(path, guides):
     df = normalise_well(pd.read_parquet(path), "Stage05l matches")
     if "guide" not in df.columns and "target_name" in df.columns:
         df = df.rename(columns={"target_name": "guide"})
@@ -64,15 +74,15 @@ def load_matches(path):
     df["mismatch_count"] = pd.to_numeric(df["mismatch_count"], errors="raise")
     if not df["mismatch_count"].isin([0, 1, 2]).all():
         raise ValueError("Unexpected mismatch_count outside 0, 1, 2")
-    unknown = sorted(set(df["guide"].dropna()) - set(GUIDES))
+    unknown = sorted(set(df["guide"].dropna()) - set(guides))
     if unknown:
         raise ValueError(f"Unknown guide names: {unknown}")
     if df[["well_id", "read_id"]].isna().any().any():
         raise ValueError("Null read_id or well_id in Stage05l matches")
     if df.duplicated(["well_id", "read_id"]).any():
         raise ValueError("Stage05l unique matches contain duplicate well/read IDs")
-    df["construct"] = df["guide"].map(lambda x: GUIDES[x][0])
-    df["guide_end"] = df["guide"].map(lambda x: GUIDES[x][1])
+    df["construct"] = df["guide"].map(lambda x: guides[x][0])
+    df["guide_end"] = df["guide"].map(lambda x: guides[x][1])
     return df
 
 
@@ -387,6 +397,12 @@ def main():
     parser.add_argument("--rescue", type=Path, default=None)
     parser.add_argument("--frozen-evidence", type=Path, default=None)
     parser.add_argument("--exact-matches", type=Path, default=None)
+    parser.add_argument(
+        "--guide-manifest",
+        type=Path,
+        required=True,
+        help="Validated DISS guide-design TSV.",
+    )
     parser.add_argument("--outdir", type=Path, default=None)
     parser.add_argument("--batch-size", type=int, default=100_000)
     parser.add_argument("--spatial-points-root", type=Path, default=None)
@@ -403,7 +419,14 @@ def main():
         parser.error("--batch-size must be positive")
     outdir.mkdir(parents=True, exist_ok=True)
     log(f"Stage05l validation output: {outdir}")
-    matches = load_matches(rescue_path)
+    guide_lookup = load_spatial_guide_lookup(args.guide_manifest)
+
+    log(
+        f"Loaded {len(guide_lookup)} guide targets "
+        f"from {args.guide_manifest}"
+    )
+
+    matches = load_matches(rescue_path, guide_lookup)
     log(f"Loaded {len(matches):,} unique Stage05l matches")
     frozen = load_frozen_evidence(evidence_path)
     log(f"Loaded {len(frozen):,} frozen Stage05k evidence rows")

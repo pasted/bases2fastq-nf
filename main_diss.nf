@@ -546,7 +546,9 @@ workflow {
             expected_spatial_wells,
             params.diss_spatial_primer_tube,
             params.diss_pilot_regression,
-            spatial_script
+            spatial_script,
+            guide_manifest_loader,
+            guide_manifest_file
         )
 
         def spatial_output =
