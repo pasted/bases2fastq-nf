@@ -672,6 +672,46 @@ workflow {
         ])
     }
 
+    // Pass manifest-derived wells as a value so well-universe
+    // changes invalidate background-calling task caching.
+    def background_expected_wells = Channel.value('')
+
+    if (params.diss_run_manifest) {
+        def background_manifest_file = file(
+            params.diss_run_manifest,
+            checkIfExists: true
+        )
+
+        background_expected_wells = Channel.fromPath(
+            background_manifest_file,
+            checkIfExists: true
+        )
+            .splitCsv(header: true, sep: '\t')
+            .collect()
+            .map { rows ->
+                if (rows.isEmpty()) {
+                    error "Empty DISS run manifest"
+                }
+
+                def wells = rows.collect { row ->
+                    def well = row.well?.toString()?.trim()
+                    def fastq = row.fastq?.toString()?.trim()
+
+                    if (!well || !fastq || well.contains(',')) {
+                        error "Invalid well/FASTQ run manifest entry"
+                    }
+
+                    well
+                }
+
+                if (wells.toSet().size() != wells.size()) {
+                    error "Duplicate wells in DISS run manifest"
+                }
+
+                wells.join(',')
+            }
+    }
+
     def background_calling_script = file(
         "${projectDir}/bin/diss_background_adjusted_guide_calling.py",
         checkIfExists: true
@@ -682,6 +722,7 @@ workflow {
         background_calling_script,
         guide_manifest_loader,
         guide_manifest_file,
+        background_expected_wells,
         params.diss_pilot_regression
     )
 

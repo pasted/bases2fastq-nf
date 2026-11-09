@@ -4,6 +4,7 @@
 Run from bases2fastq-nf/scripts. Never modifies Stage05k inputs.
 """
 import argparse
+import re
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -18,7 +19,8 @@ RESCUE = None
 SPEC = None
 OUT = None
 GUIDES = []
-WELLS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2', 'E1', 'E2', 'F1', 'F2']
+PILOT_WELLS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2', 'E1', 'E2', 'F1', 'F2']
+WELLS = []
 SIGNATURES = {}
 PILOT_REGRESSION = False
 POLICIES = [('P0_EXACT', 0, False), ('P1_EXACT_D1', 1, False),
@@ -57,6 +59,75 @@ def configure_guides(manifest_path):
     )
 
 
+def configure_wells(expected_wells="", pilot_regression=False):
+    """Configure the ordered run well universe."""
+
+    global WELLS
+
+    if expected_wells:
+        WELLS = [
+            well.strip()
+            for well in expected_wells.split(",")
+        ]
+    else:
+        WELLS = PILOT_WELLS.copy()
+        print(
+            "WARNING: using historical B02 well fallback; "
+            "supply a run manifest for other datasets",
+            flush=True,
+        )
+
+    require(bool(WELLS), "No run wells configured")
+
+    require(
+        all(
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", well)
+            for well in WELLS
+        ),
+        "Invalid or empty well identifier",
+    )
+
+    require(
+        len(set(WELLS)) == len(WELLS),
+        "Duplicate expected well identifiers",
+    )
+
+    if pilot_regression:
+        require(
+            WELLS == PILOT_WELLS,
+            "B02 pilot regression requires the original "
+            "12 wells in historical order",
+        )
+
+    print(
+        f"Configured {len(WELLS)} run wells: "
+        f"{','.join(WELLS)}",
+        flush=True,
+    )
+
+
+def check_read_wells(df, description):
+    """Reject reads or evidence outside the configured run."""
+
+    require(
+        "well_id" in df.columns,
+        f"{description}: missing well_id",
+    )
+
+    require(
+        df["well_id"].notna().all(),
+        f"{description}: null well identifier",
+    )
+
+    observed = set(df["well_id"].astype(str))
+    unknown = sorted(observed - set(WELLS))
+
+    require(
+        not unknown,
+        f"{description}: unexpected wells {unknown}",
+    )
+
+
 def bh_adjust(values):
     values = np.asarray(values, dtype=float)
     if not len(values):
@@ -76,6 +147,7 @@ def load_exact():
     raw['guide'] = raw['target_name'].map(SIGNATURES)
     raw['guide_end'] = raw['target_name'].str[-1]
     raw['cell_id'] = raw['label_Cell_global'].fillna(0).astype('int64')
+    check_read_wells(raw, 'exact guide reads')
     pilot_require(len(raw) == 364323, f'P0 exact read count {len(raw)} != 364323')
     pilot_require(int((raw.cell_id > 0).sum()) == 194717, 'P0 cellular count mismatch')
     pilot_require(int((raw.cell_id <= 0).sum()) == 169606, 'P0 extracellular count mismatch')
@@ -90,6 +162,7 @@ def load_rescue(exact):
             'cell_id', 'is_nuclear', 'primary_rescue', 'rescue_status', 'spatial_match_count']
     rescue = pq.read_table(RESCUE, columns=cols).to_pandas(ignore_metadata=True)
     rescue = rescue.loc[rescue.mismatch_count.isin([1, 2]) & rescue.primary_rescue.fillna(False)].copy()
+    check_read_wells(rescue, 'eligible rescue reads')
     pilot_require(len(rescue) == 232386, f'Eligible rescue count {len(rescue)} != 232386')
     require((rescue.rescue_status == 'ELIGIBLE_UNALIGNED').all(), 'Unexpected rescue status')
     require((rescue.spatial_match_count == 1).all(), 'Unexpected spatial multiplicity')
@@ -100,6 +173,7 @@ def load_rescue(exact):
             'Guide identity/end inconsistent with construct')
     spec = pq.read_table(SPEC, columns=['well_id', 'read_id', 'guide', 'mismatch_count',
                                          'unique_within_2', 'distance_margin']).to_pandas(ignore_metadata=True)
+    check_read_wells(spec, 'specificity evidence')
     require(not spec[['well_id', 'read_id']].duplicated().any(), 'Duplicate specificity IDs')
     rescue = rescue.merge(spec, on=['well_id', 'read_id'], how='left',
                           validate='one_to_one', suffixes=('', '_spec'), indicator=True)
@@ -172,6 +246,7 @@ def main():
     exact = load_exact()
     rescue = load_rescue(exact)
     frozen = pd.read_csv(FROZEN, sep='\t')
+    check_read_wells(frozen, 'frozen Stage05k evidence')
     pilot_require(len(frozen) == 103250, 'Unexpected frozen evidence size')
     pilot_require(int(frozen.guide_called.sum()) == 7503, 'Unexpected frozen call count')
     frozen_keys = frozen[['well_id', 'cell_id', 'guide', 'guide_reads', 'binomial_p',
@@ -252,6 +327,7 @@ if __name__ == '__main__':
     parser.add_argument('--specificity', type=Path, required=True)
     parser.add_argument('--outdir', type=Path, required=True)
     parser.add_argument('--guide-manifest', type=Path, required=True)
+    parser.add_argument('--expected-wells', default='')
     parser.add_argument('--pilot-regression', action='store_true')
 
     args = parser.parse_args()
@@ -264,5 +340,9 @@ if __name__ == '__main__':
     PILOT_REGRESSION = args.pilot_regression
 
     configure_guides(args.guide_manifest.resolve())
+    configure_wells(
+        args.expected_wells,
+        pilot_regression=args.pilot_regression,
+    )
 
     main()

@@ -15,6 +15,7 @@ process DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING {
     path(guide_calling_script)
     path(manifest_loader)
     path(guide_manifest)
+    val(expected_wells_csv)
     val(pilot_regression)
 
     output:
@@ -54,6 +55,7 @@ process DISS_BACKGROUND_ADJUSTED_GUIDE_CALLING {
         --rescue ${rescue} \\
         --specificity ${specificity} \\
         --guide-manifest "${guide_manifest}" \\
+        --expected-wells "${expected_wells_csv}" \\
         --outdir . ${pilot_arg}
     """
 }
