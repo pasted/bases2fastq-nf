@@ -120,15 +120,28 @@ def load_guide_manifest(path):
 
 
 def load_construct_manifest(path):
-    """Return ordered construct_id -> gene mappings."""
+    """Return ordered construct_id -> explicit manifest gene mappings."""
 
-    targets = load_guide_manifest(path)
+    # Validate the complete guide design before extracting metadata.
+    load_guide_manifest(path)
+
     constructs = {}
 
-    for target_id in targets:
-        construct_id = target_id.rsplit("_", 1)[0]
-        gene = construct_id.rsplit("_", 1)[0]
+    with Path(path).open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
 
-        constructs.setdefault(construct_id, gene)
+        for row in reader:
+            construct_id = row["construct_id"].strip()
+            gene = row["gene"].strip()
+
+            existing = constructs.get(construct_id)
+
+            if existing is not None and existing != gene:
+                raise ValueError(
+                    f"Construct {construct_id} has "
+                    "inconsistent gene assignments"
+                )
+
+            constructs.setdefault(construct_id, gene)
 
     return constructs
