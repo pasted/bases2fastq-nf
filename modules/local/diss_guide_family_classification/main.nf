@@ -5,6 +5,8 @@ process DISS_GUIDE_FAMILY_CLASSIFICATION {
     input:
     tuple val(meta), path(cells), path(assignments)
     path classifier_script
+    path guide_manifest
+    path manifest_loader
 
     output:
     tuple val(meta),
@@ -17,6 +19,7 @@ process DISS_GUIDE_FAMILY_CLASSIFICATION {
     python ${classifier_script} \\
         --cells ${cells} \\
         --assignments ${assignments} \\
+        --guide-manifest "${guide_manifest}" \\
         --outdir guide_family
     """
 }

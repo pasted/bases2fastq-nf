@@ -13,8 +13,9 @@ import hashlib
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
+
+from diss_guide_manifest import load_construct_manifest
 
 
 KEY = ["well", "cell_id"]
@@ -25,6 +26,7 @@ def parse_args():
 
     parser.add_argument("--cells", type=Path, required=True)
     parser.add_argument("--assignments", type=Path, required=True)
+    parser.add_argument("--guide-manifest", type=Path, required=True)
     parser.add_argument("--outdir", type=Path, required=True)
 
     return parser.parse_args()
@@ -45,12 +47,43 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def classify_family(n_p3, annotation_state, families):
+    """Classify primary P3 guide calls by distinct target genes."""
+
+    if n_p3 == 0:
+        if annotation_state in {
+            "GUIDE_EVIDENCE_UNCALLED",
+            "NO_GUIDE_EVIDENCE",
+        }:
+            return annotation_state
+
+        return "INVALID"
+
+    if not families or len(families) > n_p3:
+        return "INVALID"
+
+    if n_p3 == 1:
+        if len(families) != 1:
+            return "INVALID"
+
+        return f"SINGLE_{families[0]}"
+
+    if n_p3 > 1:
+        if len(families) == 1:
+            return f"MULTIPLE_{families[0]}_ONLY"
+
+        return "MULTIPLE_MIXED"
+
+    return "INVALID"
+
+
 def main():
     args = parse_args()
 
     paths = {
         "cells": args.cells.resolve(),
         "assignments": args.assignments.resolve(),
+        "guide_manifest": args.guide_manifest.resolve(),
     }
 
     for name, path in paths.items():
@@ -90,19 +123,28 @@ def main():
         KEY + ["guide"],
     ].copy()
 
-    primary["guide_gene"] = (
-        primary["guide"]
-        .astype(str)
-        .str.split("_")
-        .str[0]
-    )
-
-    # Pilot implementation: explicitly preserve the original gene families.
-    genes = ["PLCG2", "PTK2B"]
+    constructs = load_construct_manifest(paths["guide_manifest"])
+    genes = sorted(set(constructs.values()))
 
     require(
-        primary["guide_gene"].isin(genes).all(),
-        "Unexpected guide gene family",
+        assignments["guide"].notna().all(),
+        "Null guide assignment",
+    )
+
+    unknown = sorted(
+        set(assignments["guide"].astype(str)) - set(constructs)
+    )
+
+    require(
+        not unknown,
+        f"Unknown guide constructs: {unknown}",
+    )
+
+    primary["guide_gene"] = primary["guide"].map(constructs)
+
+    require(
+        primary["guide_gene"].notna().all(),
+        "Missing primary guide gene annotation",
     )
 
     # Exclude guide-positive cells without DISS observations.
@@ -146,37 +188,22 @@ def main():
         "Primary guide multiplicity mismatch",
     )
 
-    result["guide_family_class"] = np.select(
-        [
-            result.n_p3.eq(0)
-            & result.guide_annotation_state.eq("GUIDE_EVIDENCE_UNCALLED"),
-
-            result.n_p3.eq(0)
-            & result.guide_annotation_state.eq("NO_GUIDE_EVIDENCE"),
-
-            result.n_p3.eq(1) & result.n_plcg2.eq(1),
-
-            result.n_p3.eq(1) & result.n_ptk2b.eq(1),
-
-            result.n_p3.gt(1)
-            & result.n_plcg2.gt(0)
-            & result.n_ptk2b.gt(0),
-
-            result.n_p3.gt(1) & result.n_plcg2.gt(0),
-
-            result.n_p3.gt(1) & result.n_ptk2b.gt(0),
-        ],
-        [
-            "GUIDE_EVIDENCE_UNCALLED",
-            "NO_GUIDE_EVIDENCE",
-            "SINGLE_PLCG2",
-            "SINGLE_PTK2B",
-            "MULTIPLE_MIXED",
-            "MULTIPLE_PLCG2_ONLY",
-            "MULTIPLE_PTK2B_ONLY",
-        ],
-        default="INVALID",
+    gene_sets = (
+        primary.groupby(KEY, observed=True)["guide_gene"]
+        .agg(lambda values: tuple(sorted(set(values))))
+        .to_dict()
     )
+
+    result["guide_family_class"] = [
+        classify_family(
+            int(n_p3),
+            annotation_state,
+            gene_sets.get((well, cell_id), ()),
+        )
+        for well, cell_id, n_p3, annotation_state in result[
+            KEY + ["n_p3", "guide_annotation_state"]
+        ].itertuples(index=False, name=None)
+    ]
 
     require(
         not result.guide_family_class.eq("INVALID").any(),

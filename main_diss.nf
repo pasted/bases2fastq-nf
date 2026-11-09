@@ -832,7 +832,9 @@ workflow {
 
     DISS_GUIDE_FAMILY_CLASSIFICATION(
         classification_inputs,
-        classifier_script
+        classifier_script,
+        guide_manifest_file,
+        guide_manifest_loader
     )
 
 
