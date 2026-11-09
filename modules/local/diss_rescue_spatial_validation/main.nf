@@ -12,6 +12,10 @@ process DISS_RESCUE_SPATIAL_VALIDATION {
           path(exact_matches)
 
     val(analysis_root)
+    path(spatial_points)
+    val(expected_wells_csv)
+    val(primer_tube)
+    val(pilot_regression)
     path(validation_script)
 
     output:
@@ -23,6 +27,8 @@ process DISS_RESCUE_SPATIAL_VALIDATION {
         emit: summary
 
     script:
+    def pilot_arg = pilot_regression ? '--pilot-regression' : ''
+
     """
     python -u ${validation_script} \\
         --analysis-root "${analysis_root}" \\
@@ -30,6 +36,9 @@ process DISS_RESCUE_SPATIAL_VALIDATION {
         --frozen-evidence "${frozen}" \\
         --exact-matches "${exact_matches}" \\
         --outdir . \\
-        --batch-size 100000
+        --spatial-points-root "${spatial_points}" \\
+        --primer-tube "${primer_tube}" \\
+        --expected-wells "${expected_wells_csv}" \\
+        --batch-size 100000 ${pilot_arg}
     """
 }

@@ -96,23 +96,117 @@ def load_frozen_evidence(path):
     return df
 
 
-def spatial_parts(analysis_root):
-    point_root = (
-        analysis_root / "stage05k_cytocanvas_spatialdata"
-        / f"{RUN_NAME}.zarr" / "points"
+def spatial_parts(
+    analysis_root,
+    point_root=None,
+    primer_tube="B02",
+    expected_wells="",
+    pilot_regression=False,
+):
+    """Discover spatial Parquet partitions and validate well coverage."""
+
+    if point_root is None:
+        point_root = (
+            Path(analysis_root)
+            / "stage05k_cytocanvas_spatialdata"
+            / f"{RUN_NAME}.zarr"
+            / "points"
+        )
+
+    point_root = Path(point_root)
+
+    if not point_root.is_dir():
+        raise FileNotFoundError(
+            f"Spatial points directory not found: {point_root}"
+        )
+
+    if not primer_tube or not primer_tube.isalnum():
+        raise ValueError(
+            f"Invalid spatial primer tube: {primer_tube!r}"
+        )
+
+    suffix = f"-points-{primer_tube}"
+
+    groups = sorted(
+        path
+        for path in point_root.glob(f"*{suffix}")
+        if path.is_dir()
     )
-    groups = sorted(point_root.glob("*-points-B02"))
-    if len(groups) != 12:
-        raise RuntimeError(f"Expected 12 B02 point groups, found {len(groups)} in {point_root}")
+
+    if not groups:
+        raise RuntimeError(
+            f"No {primer_tube} spatial point groups in {point_root}"
+        )
+
+    observed_wells = [
+        group.name.removesuffix(suffix)
+        for group in groups
+    ]
+
+    if any(not well for well in observed_wells):
+        raise ValueError("Empty spatial well identifier")
+
+    if len(set(observed_wells)) != len(observed_wells):
+        raise ValueError("Duplicate spatial well identifiers")
+
+    if expected_wells:
+        expected = [
+            well.strip()
+            for well in expected_wells.split(",")
+        ]
+
+        if any(not well for well in expected):
+            raise ValueError("Empty expected well identifier")
+
+        if len(set(expected)) != len(expected):
+            raise ValueError("Duplicate expected well identifiers")
+
+        missing = sorted(set(expected) - set(observed_wells))
+        extra = sorted(set(observed_wells) - set(expected))
+
+        if missing or extra:
+            raise ValueError(
+                f"Spatial well mismatch: "
+                f"missing={missing}, extra={extra}"
+            )
+
     result = []
-    for group in groups:
-        well = group.name.removesuffix("-points-B02")
-        parts = sorted((group / "points.parquet").glob("part.*.parquet"))
+
+    for group, well in zip(groups, observed_wells):
+        parts = sorted(
+            (group / "points.parquet").glob("part.*.parquet")
+        )
+
         if not parts:
-            raise RuntimeError(f"No parquet parts for {well}")
-        result.extend((well, p) for p in parts)
-    if len(result) != 282:
-        raise RuntimeError(f"Expected 282 B02 parquet parts, found {len(result)}")
+            raise RuntimeError(
+                f"No spatial Parquet partitions for {well}"
+            )
+
+        result.extend((well, path) for path in parts)
+
+    if pilot_regression:
+        if primer_tube != "B02":
+            raise ValueError(
+                "Historical pilot regression requires B02"
+            )
+
+        if len(groups) != 12:
+            raise RuntimeError(
+                f"Historical pilot requires 12 groups; "
+                f"found {len(groups)}"
+            )
+
+        if len(result) != 282:
+            raise RuntimeError(
+                f"Historical pilot requires 282 partitions; "
+                f"found {len(result)}"
+            )
+
+    log(
+        f"Spatial discovery: {len(groups)} wells, "
+        f"{len(result)} partitions, primer tube {primer_tube}"
+    )
+
     return result
 
 
@@ -295,6 +389,10 @@ def main():
     parser.add_argument("--exact-matches", type=Path, default=None)
     parser.add_argument("--outdir", type=Path, default=None)
     parser.add_argument("--batch-size", type=int, default=100_000)
+    parser.add_argument("--spatial-points-root", type=Path, default=None)
+    parser.add_argument("--primer-tube", default="B02")
+    parser.add_argument("--expected-wells", default="")
+    parser.add_argument("--pilot-regression", action="store_true")
     args = parser.parse_args()
     root = args.analysis_root.resolve()
     rescue_path = args.rescue or root / "stage05l_guide_mismatch_rescue/guide_matches_hamming_0_2.parquet"
@@ -310,8 +408,25 @@ def main():
     frozen = load_frozen_evidence(evidence_path)
     log(f"Loaded {len(frozen):,} frozen Stage05k evidence rows")
     exact_reconciliation(matches, exact_path, outdir)
-    parts = spatial_parts(root)
-    log(f"Scanning {len(parts)} original B02 point partitions")
+    parts = spatial_parts(
+        root,
+        point_root=args.spatial_points_root,
+        primer_tube=args.primer_tube,
+        expected_wells=args.expected_wells,
+        pilot_regression=args.pilot_regression,
+    )
+
+    spatial_wells = {well for well, _ in parts}
+    match_wells = set(matches["well_id"].dropna().astype(str))
+    missing_match_wells = sorted(match_wells - spatial_wells)
+
+    if missing_match_wells:
+        raise ValueError(
+            f"Missing spatial data for matched wells: "
+            f"{missing_match_wells}"
+        )
+
+    log(f"Scanning {len(parts)} spatial point partitions")
     joined, point_rows, found_rows = join_spatial(matches, parts, args.batch_size)
     joined.to_parquet(outdir / "rescue_reads_spatially_annotated.parquet", index=False)
     log("Wrote rescue_reads_spatially_annotated.parquet")

@@ -87,6 +87,8 @@ params.diss_recompute_specificity = false
 params.diss_recompute_mismatch = false
 params.diss_fastq_root = null
 params.diss_run_manifest = null
+params.diss_spatial_points_root = null
+params.diss_spatial_primer_tube = 'B02'
 params.diss_guide_manifest = null
 
 params.diss_pilot_regression = false
@@ -328,7 +330,8 @@ workflow {
         def per_well_fastqs = null
 
         if (params.diss_recompute_mismatch ||
-            params.diss_recompute_specificity) {
+            params.diss_recompute_specificity ||
+            params.diss_run_manifest) {
 
             if (!params.diss_run_manifest && !params.diss_fastq_root) {
                 error "Required parameter: --diss_fastq_root"
@@ -495,6 +498,35 @@ workflow {
             checkIfExists: true
         )
 
+        // Explicit spatial input, with historical B02 fallback.
+        def pilot_points_root = (
+            "${root}/stage05k_cytocanvas_spatialdata/" +
+            "OT_NIM_Teton_Atlas_LO_pilot_1_sgRNAs_cutsites_SNVs_v2.zarr/points"
+        )
+
+        def spatial_points_input = file(
+            params.diss_spatial_points_root ?: pilot_points_root,
+            checkIfExists: true
+        )
+
+        // Match spatial wells to the same FASTQ inputs used by rescue.
+        def expected_spatial_wells = Channel.value('')
+
+        if (per_well_fastqs != null) {
+            expected_spatial_wells = per_well_fastqs
+                .map { meta_in, fastq_in ->
+                    meta_in['well'].toString()
+                }
+                .collect()
+                .map { wells ->
+                    if (wells.toSet().size() != wells.size()) {
+                        error "Duplicate spatial input well identifiers"
+                    }
+
+                    wells.sort().join(',')
+                }
+        }
+
         def spatial_script = file(
             "${projectDir}/bin/diss_rescue_spatial_validation.py",
             checkIfExists: true
@@ -510,6 +542,10 @@ workflow {
                 ]
             },
             root.toString(),
+            spatial_points_input,
+            expected_spatial_wells,
+            params.diss_spatial_primer_tube,
+            params.diss_pilot_regression,
             spatial_script
         )
 
