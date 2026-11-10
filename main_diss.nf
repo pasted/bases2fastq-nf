@@ -87,8 +87,11 @@ params.diss_recompute_specificity = false
 params.diss_recompute_mismatch = false
 params.diss_fastq_root = null
 params.diss_run_manifest = null
+params.diss_exact_reads_parquet = null
+params.diss_frozen_guide_evidence = null
+params.diss_exact_matches_tsv = null
 params.diss_spatial_points_root = null
-params.diss_spatial_primer_tube = 'B02'
+params.diss_spatial_primer_tube = null
 params.diss_guide_manifest = null
 
 params.diss_pilot_regression = false
@@ -158,6 +161,30 @@ workflow {
         )
     }
 
+    // A manifest is the authoritative well universe for
+    // general DISS runs. Directory discovery is pilot-only.
+    if (!params.diss_pilot_regression &&
+        !params.diss_run_manifest) {
+
+        error (
+            "Non-pilot DISS runs require --diss_run_manifest " +
+            "to define the expected well universe"
+        )
+    }
+
+    if (params.diss_recompute_spatial &&
+        !params.diss_pilot_regression &&
+        !params.diss_spatial_primer_tube) {
+
+        error (
+            "Non-pilot spatial analysis requires " +
+            "--diss_spatial_primer_tube"
+        )
+    }
+
+    def spatial_primer_tube =
+        params.diss_spatial_primer_tube ?: 'B02'
+
     def root = params.diss_analysis_root
 
     def meta = [
@@ -195,8 +222,22 @@ workflow {
     // Stage05k exact annotated reads
     // -------------------------------------------------------------
 
+    def exact_reads_path = params.diss_exact_reads_parquet
+
+    if (!exact_reads_path && params.diss_pilot_regression) {
+        exact_reads_path =
+            "${exact_dir}/B02_annotated_reads_with_cell_assignment.parquet"
+    }
+
+    if (!exact_reads_path) {
+        error (
+            "Required parameter for non-pilot runs: " +
+            "--diss_exact_reads_parquet"
+        )
+    }
+
     def exact_reads = file(
-        "${exact_dir}/B02_annotated_reads_with_cell_assignment.parquet",
+        exact_reads_path,
         checkIfExists: true
     )
 
@@ -206,7 +247,8 @@ workflow {
     // -------------------------------------------------------------
 
     def frozen_stage05k = file(
-        "${frozen_dir}/cell_guide_evidence.tsv",
+        params.diss_frozen_guide_evidence ?:
+            "${frozen_dir}/cell_guide_evidence.tsv",
         checkIfExists: true
     )
 
@@ -412,6 +454,14 @@ workflow {
                 }
 
             } else {
+
+                if (!params.diss_pilot_regression) {
+                    error (
+                        "Directory-based B02 FASTQ discovery is " +
+                        "pilot-only; use --diss_run_manifest"
+                    )
+                }
+
                 per_well_fastqs = Channel.fromPath(
                     "${params.diss_fastq_root}/Well*/*_B02_R1.fastq.gz",
                     checkIfExists: true
@@ -494,7 +544,8 @@ workflow {
         }
 
         def exact_matches = file(
-            "${root}/stage05k_additional_target_discovery/exact_matches.tsv",
+            params.diss_exact_matches_tsv ?:
+                "${root}/stage05k_additional_target_discovery/exact_matches.tsv",
             checkIfExists: true
         )
 
@@ -504,8 +555,21 @@ workflow {
             "OT_NIM_Teton_Atlas_LO_pilot_1_sgRNAs_cutsites_SNVs_v2.zarr/points"
         )
 
+        def spatial_points_path = params.diss_spatial_points_root
+
+        if (!spatial_points_path && params.diss_pilot_regression) {
+            spatial_points_path = pilot_points_root
+        }
+
+        if (!spatial_points_path) {
+            error (
+                "Non-pilot spatial analysis requires " +
+                "--diss_spatial_points_root"
+            )
+        }
+
         def spatial_points_input = file(
-            params.diss_spatial_points_root ?: pilot_points_root,
+            spatial_points_path,
             checkIfExists: true
         )
 
@@ -544,7 +608,7 @@ workflow {
             root.toString(),
             spatial_points_input,
             expected_spatial_wells,
-            params.diss_spatial_primer_tube,
+            spatial_primer_tube,
             params.diss_pilot_regression,
             spatial_script,
             guide_manifest_loader,
