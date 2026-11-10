@@ -103,7 +103,47 @@ params.diss_outdir = './results/diss_nextflow'
 // Workflow
 // ---------------------------------------------------------------------
 
+// Normalise CLI boolean parameters before workflow execution.
+// Nextflow 26.10 strict syntax requires a standalone helper function.
+def boolean_flag(name, value) {
+    if (value instanceof Boolean) {
+        return value
+    }
+
+    if (value == null) {
+        return false
+    }
+
+    def normalised = value.toString().trim().toLowerCase()
+
+    if (!(normalised in ['true', 'false'])) {
+        throw new IllegalArgumentException(
+            "Invalid --${name}: expected true or false"
+        )
+    }
+
+    return normalised == 'true'
+}
+
+
 workflow {
+
+    def pilot_regression = boolean_flag(
+        'diss_pilot_regression', params.diss_pilot_regression
+    )
+
+    def recompute_mismatch = boolean_flag(
+        'diss_recompute_mismatch', params.diss_recompute_mismatch
+    )
+
+    def recompute_spatial = boolean_flag(
+        'diss_recompute_spatial', params.diss_recompute_spatial
+    )
+
+    def recompute_specificity = boolean_flag(
+        'diss_recompute_specificity', params.diss_recompute_specificity
+    )
+
 
     // Shared DISS guide design.
     def guide_manifest_file = file(
@@ -118,9 +158,9 @@ workflow {
     )
 
 
-    if (params.diss_recompute_mismatch &&
-        (!params.diss_recompute_spatial ||
-         !params.diss_recompute_specificity)) {
+    if (recompute_mismatch &&
+        (!recompute_spatial ||
+         !recompute_specificity)) {
 
         error (
             "--diss_recompute_mismatch requires both " +
@@ -129,7 +169,7 @@ workflow {
         )
     }
 
-    if (params.diss_recompute_mismatch &&
+    if (recompute_mismatch &&
         params.diss_mismatch_parquet) {
 
         error (
@@ -147,12 +187,12 @@ workflow {
         error "Required parameter: --diss_analysis_root"
     }
 
-    if (params.diss_recompute_specificity &&
-        !params.diss_recompute_spatial) {
+    if (recompute_specificity &&
+        !recompute_spatial) {
         error "--diss_recompute_specificity requires --diss_recompute_spatial true"
     }
 
-    if (params.diss_recompute_specificity &&
+    if (recompute_specificity &&
         !params.diss_fastq_root &&
         !params.diss_run_manifest) {
         error (
@@ -163,7 +203,7 @@ workflow {
 
     // A manifest is the authoritative well universe for
     // general DISS runs. Directory discovery is pilot-only.
-    if (!params.diss_pilot_regression &&
+    if (!pilot_regression &&
         !params.diss_run_manifest) {
 
         error (
@@ -172,8 +212,8 @@ workflow {
         )
     }
 
-    if (params.diss_recompute_spatial &&
-        !params.diss_pilot_regression &&
+    if (recompute_spatial &&
+        !pilot_regression &&
         !params.diss_spatial_primer_tube) {
 
         error (
@@ -224,7 +264,7 @@ workflow {
 
     def exact_reads_path = params.diss_exact_reads_parquet
 
-    if (!exact_reads_path && params.diss_pilot_regression) {
+    if (!exact_reads_path && pilot_regression) {
         exact_reads_path =
             "${exact_dir}/B02_annotated_reads_with_cell_assignment.parquet"
     }
@@ -257,7 +297,7 @@ workflow {
     // Stage05l rescued reads
     // -------------------------------------------------------------
 
-    def rescued_reads = params.diss_recompute_spatial ? null : file(
+    def rescued_reads = recompute_spatial ? null : file(
         params.diss_rescue_parquet ?:
             "${rescue_dir}/rescue_reads_spatially_annotated.parquet",
         checkIfExists: true
@@ -268,7 +308,7 @@ workflow {
     // Stage05l cross-guide specificity
     // -------------------------------------------------------------
 
-    def specificity = params.diss_recompute_specificity ? null : file(
+    def specificity = recompute_specificity ? null : file(
         params.diss_specificity_parquet ?:
             "${specificity_dir}/rescue_all_guide_distances.parquet",
         checkIfExists: true
@@ -366,13 +406,13 @@ workflow {
 
     def guide_calling_inputs
 
-    if (params.diss_recompute_spatial) {
+    if (recompute_spatial) {
 
         def mismatch_input
         def per_well_fastqs = null
 
-        if (params.diss_recompute_mismatch ||
-            params.diss_recompute_specificity ||
+        if (recompute_mismatch ||
+            recompute_specificity ||
             params.diss_run_manifest) {
 
             if (!params.diss_run_manifest && !params.diss_fastq_root) {
@@ -429,7 +469,7 @@ workflow {
                         error "Duplicate FASTQ paths in DISS run manifest"
                     }
 
-                    if (params.diss_pilot_regression &&
+                    if (pilot_regression &&
                         rows.size() != 12) {
                         error (
                             "B02 pilot regression requires 12 wells; " +
@@ -455,7 +495,7 @@ workflow {
 
             } else {
 
-                if (!params.diss_pilot_regression) {
+                if (!pilot_regression) {
                     error (
                         "Directory-based B02 FASTQ discovery is " +
                         "pilot-only; use --diss_run_manifest"
@@ -499,7 +539,7 @@ workflow {
             }
         }
 
-        if (params.diss_recompute_mismatch) {
+        if (recompute_mismatch) {
 
             def scanner_script = file(
                 "${projectDir}/bin/diss_guide_mismatch_rescue.py",
@@ -526,7 +566,7 @@ workflow {
             DISS_MERGE_MISMATCH_RESCUE(
                 per_well_dirs,
                 merge_script,
-                params.diss_pilot_regression,
+                pilot_regression,
                 per_well_fastqs.count()
             )
 
@@ -557,7 +597,7 @@ workflow {
 
         def spatial_points_path = params.diss_spatial_points_root
 
-        if (!spatial_points_path && params.diss_pilot_regression) {
+        if (!spatial_points_path && pilot_regression) {
             spatial_points_path = pilot_points_root
         }
 
@@ -609,7 +649,7 @@ workflow {
             spatial_points_input,
             expected_spatial_wells,
             spatial_primer_tube,
-            params.diss_pilot_regression,
+            pilot_regression,
             spatial_script,
             guide_manifest_loader,
             guide_manifest_file
@@ -618,7 +658,7 @@ workflow {
         def spatial_output =
             DISS_RESCUE_SPATIAL_VALIDATION.out.annotated
 
-        if (params.diss_recompute_specificity) {
+        if (recompute_specificity) {
 
             def specificity_fastq_batch = per_well_fastqs
                 .collect(flat: false)
@@ -787,7 +827,7 @@ workflow {
         guide_manifest_loader,
         guide_manifest_file,
         background_expected_wells,
-        params.diss_pilot_regression
+        pilot_regression
     )
 
 
@@ -820,7 +860,7 @@ workflow {
         guide_export_script,
         guide_manifest_file,
         guide_manifest_loader,
-        params.diss_pilot_regression
+        pilot_regression
     )
 
 
@@ -852,7 +892,7 @@ workflow {
     DISS_GUIDE_INTEGRATION(
         integration_inputs,
         integration_script,
-        params.diss_pilot_regression
+        pilot_regression
     )
 
 
@@ -873,7 +913,7 @@ workflow {
     DISS_GUIDE_RESCUE_AUDIT(
         audit_inputs,
         audit_script,
-        params.diss_pilot_regression
+        pilot_regression
     )
 
 
@@ -978,7 +1018,7 @@ workflow {
     DISS_FINAL_EXPORT(
         final_export_inputs,
         export_script,
-        params.diss_pilot_regression
+        pilot_regression
     )
 
 }
