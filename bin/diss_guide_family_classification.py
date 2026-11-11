@@ -11,6 +11,7 @@ or perform statistical modelling.
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -155,17 +156,45 @@ def main():
         validate="many_to_one",
     )
 
+    # Generate one count column per manifest-defined gene family.
+    gene_slugs = {
+        gene: re.sub(r"[^a-z0-9]+", "_", gene.lower()).strip("_")
+        for gene in genes
+    }
+
+    require(
+        all(gene_slugs.values()),
+        "Gene name cannot produce an empty count column",
+    )
+
+    family_columns = {
+        gene: f"n_{slug}"
+        for gene, slug in gene_slugs.items()
+    }
+
+    require(
+        len(set(family_columns.values())) == len(genes),
+        "Gene-family count column collision",
+    )
+
+    aggregations = {
+        "n_p3": ("guide", "size"),
+        **{
+            family_columns[gene]: (
+                "guide_gene",
+                lambda values, gene=gene: int(values.eq(gene).sum()),
+            )
+            for gene in genes
+        },
+        "guide_list": (
+            "guide",
+            lambda values: ";".join(sorted(values.astype(str))),
+        ),
+    }
+
     counts = (
         primary.groupby(KEY, observed=True)
-        .agg(
-            n_p3=("guide", "size"),
-            n_plcg2=("guide_gene", lambda x: int(x.eq("PLCG2").sum())),
-            n_ptk2b=("guide_gene", lambda x: int(x.eq("PTK2B").sum())),
-            guide_list=(
-                "guide",
-                lambda x: ";".join(sorted(x.astype(str))),
-            ),
-        )
+        .agg(**aggregations)
         .reset_index()
     )
 
@@ -176,8 +205,15 @@ def main():
         validate="one_to_one",
     )
 
-    for column in ["n_p3", "n_plcg2", "n_ptk2b"]:
+    for column in ["n_p3", *family_columns.values()]:
         result[column] = result[column].fillna(0).astype(int)
+
+    require(
+        result[list(family_columns.values())].sum(axis=1).eq(
+            result["n_p3"]
+        ).all(),
+        "Gene-family counts do not sum to primary P3 multiplicity",
+    )
 
     result["guide_list"] = result["guide_list"].fillna("")
 

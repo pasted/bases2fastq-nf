@@ -154,9 +154,19 @@ def main():
              final_a.loc[final_a.assignment_status.eq('FROZEN_ONLY'), 'stage05l_p3_called'].eq(False).all() and
              final_a.loc[~final_a.assignment_status.eq('FROZEN_ONLY'), 'stage05l_p3_called'].eq(True).all())
 
-    # Add only the derived guide-family fields to cell export; preserve original cell fields.
-    derived = ['n_p3', 'n_plcg2', 'n_ptk2b', 'guide_list', 'guide_family_class']
+    # Preserve the original B02 column order while supporting other families.
+    family_count_columns = [
+        column for column in f.columns
+        if column.startswith('n_')
+        and column != 'n_p3'
+        and column not in c.columns
+    ]
+    derived = ['n_p3', *family_count_columns, 'guide_list', 'guide_family_class']
     validate('family_derived_columns_available', set(derived).issubset(f.columns))
+    require(
+        f[family_count_columns].sum(axis=1).eq(f['n_p3']).all(),
+        'Gene-family counts do not sum to primary P3 multiplicity',
+    )
     final_c = c.merge(f[['well', 'cell_id'] + derived], on=['well', 'cell_id'],
                       how='left', validate='one_to_one', indicator=True)
     validate('cell_family_join_complete', final_c['_merge'].eq('both').all())
