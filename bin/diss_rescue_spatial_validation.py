@@ -346,8 +346,29 @@ def construct_concordance(joined, frozen, outdir):
         on=keys, how="left", validate="one_to_one", indicator="frozen_evidence_join"
     )
     annotated["frozen_call_q05"] = annotated["frozen_call_q05"].fillna(False).astype(bool)
-    annotated["cell_has_any_frozen_call"] = annotated["cell_id"].isin(
-        frozen.loc[frozen["frozen_call_q05"], "cell_id"]
+    # Cell IDs are unique only within their respective wells.
+    # Frozen-call membership must use the composite cell key.
+    called_cells = (
+        frozen.loc[
+            frozen["frozen_call_q05"],
+            ["well_id", "cell_id"],
+        ]
+        .drop_duplicates()
+        .assign(cell_has_any_frozen_call=True)
+    )
+
+    annotated = annotated.merge(
+        called_cells,
+        on=["well_id", "cell_id"],
+        how="left",
+        validate="many_to_one",
+    )
+
+    annotated["cell_has_any_frozen_call"] = (
+        annotated["cell_has_any_frozen_call"]
+        .astype("boolean")
+        .fillna(False)
+        .astype(bool)
     )
     annotated["concordance"] = np.select(
         [annotated["frozen_call_q05"], annotated["cell_has_any_frozen_call"]],
